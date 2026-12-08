@@ -1,0 +1,38 @@
+version: "3.9"
+
+services:
+  db:
+    image: mysql:8.0
+    container_name: jjcet_attendance_db
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_DATABASE: college_attendance
+    ports:
+      - "3307:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+
+  backend:
+    build: ./backend
+    container_name: jjcet_attendance_api
+    restart: always
+    depends_on:
+      - db
+    environment:
+      DATABASE_URL: mysql+pymysql://root:rootpassword@db:3306/college_attendance
+      SECRET_KEY: super_secret_jjcet_cybersecurity_key_change_in_prod
+    ports:
+      - "8000:8000"
+
+  frontend:
+    build: ./frontend
+    container_name: jjcet_attendance_web
+    restart: always
+    depends_on:
+      - backend
+    ports:
+      - "80:80"
+
+volumes:
+  mysql_data:
