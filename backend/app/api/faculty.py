@@ -1,5 +1,5 @@
 import secrets
-from datetime import datetime, date, timedelta, timezone
+from datetime import datetime, date, timedelta
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.core.database import get_db
@@ -7,9 +7,44 @@ from app.core.dependencies import require_role
 from app.models.user import User, UserRole
 from app.models.subject import Subject
 from app.models.attendance import AttendanceSession, AttendanceRecord, AttendanceStatus
-from app.schemas.attendance import SessionStart, ManualAttendanceRequest
+from app.schemas.attendance import ManualAttendanceRequest
 
 router = APIRouter(prefix="/api/faculty", tags=["Faculty"])
+
+TOKEN_TTL_SECONDS = 15
+
+
+def _token_payload(session: AttendanceSession, token: str) -> dict:
+    """Shape expected by the QR frontend (it JSON-stringifies this for the code)."""
+    return {
+        "session_id": session.id,
+        "token": token,
+        "qr_payload": f"{session.id}:{token}",
+        "expires_in_seconds": TOKEN_TTL_SECONDS,
+    }
+
+
+def _rotate_token(session: AttendanceSession) -> str:
+    """Issue a fresh token and persist it (naive UTC to match DATETIME reads)."""
+    token = secrets.token_hex(16)
+    session.active_token = token
+    session.token_expires_at = datetime.utcnow() + timedelta(seconds=TOKEN_TTL_SECONDS)
+    return token
+
+
+def _status_text(value) -> str:
+    return value.value if isinstance(value, AttendanceStatus) else str(value)
+
+
+def _get_active_session(session_id: int, db: Session) -> AttendanceSession:
+    session = db.query(AttendanceSession).filter(
+        AttendanceSession.id == session_id,
+        AttendanceSession.is_active.is_(True)
+    ).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Active session not found")
+    return session
+
 
 @router.get("/subjects")
 def get_faculty_subjects(
@@ -20,59 +55,48 @@ def get_faculty_subjects(
         return db.query(Subject).all()
     return db.query(Subject).filter(Subject.faculty_id == current_user.id).all()
 
-@router.post("/session/start")
+
+@router.post("/sessions/start")
 def start_attendance_session(
-    payload: SessionStart,
+    subject_id: int,
+    period_number: int = 1,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([UserRole.faculty, UserRole.admin]))
 ):
-    token = secrets.token_hex(16)
-    expires_at = datetime.now(timezone.utc) + timedelta(seconds=15)
+    subject = db.query(Subject).filter(Subject.id == subject_id).first()
+    if not subject:
+        raise HTTPException(status_code=404, detail="Subject not found")
 
     session = AttendanceSession(
-        subject_id=payload.subject_id,
+        subject_id=subject.id,
         faculty_id=current_user.id,
         session_date=date.today(),
-        period_number=payload.period_number,
-        active_token=token,
-        token_expires_at=expires_at,
-        is_active=True
+        period_number=period_number,
+        active_token=secrets.token_hex(16),
+        token_expires_at=datetime.utcnow() + timedelta(seconds=TOKEN_TTL_SECONDS),
+        is_active=True,
     )
     db.add(session)
     db.commit()
     db.refresh(session)
 
-    return {
-        "session_id": session.id,
-        "qr_payload": f"{session.id}:{token}",
-        "expires_in_seconds": 15
-    }
+    return _token_payload(session, session.active_token)
 
-@router.post("/session/{session_id}/refresh-qr")
-def refresh_qr_token(
+
+@router.get("/sessions/{session_id}/qr-token")
+def get_qr_token(
     session_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([UserRole.faculty, UserRole.admin]))
 ):
-    session = db.query(AttendanceSession).filter(
-        AttendanceSession.id == session_id,
-        AttendanceSession.is_active == True
-    ).first()
-    if not session:
-        raise HTTPException(status_code=404, detail="Active session not found")
-
-    new_token = secrets.token_hex(16)
-    session.active_token = new_token
-    session.token_expires_at = datetime.now(timezone.utc) + timedelta(seconds=15)
+    session = _get_active_session(session_id, db)
+    token = _rotate_token(session)
     db.commit()
 
-    return {
-        "session_id": session.id,
-        "qr_payload": f"{session.id}:{new_token}",
-        "expires_in_seconds": 15
-    }
+    return _token_payload(session, token)
 
-@router.post("/session/{session_id}/close")
+
+@router.post("/sessions/{session_id}/close")
 def close_session(
     session_id: int,
     db: Session = Depends(get_db),
@@ -85,7 +109,8 @@ def close_session(
     db.commit()
     return {"message": "Attendance session closed"}
 
-@router.get("/session/{session_id}/roster")
+
+@router.get("/sessions/{session_id}/roster")
 def get_session_roster(
     session_id: int,
     db: Session = Depends(get_db),
@@ -96,6 +121,9 @@ def get_session_roster(
         raise HTTPException(status_code=404, detail="Session not found")
 
     subject = db.query(Subject).filter(Subject.id == session.subject_id).first()
+    if not subject:
+        raise HTTPException(status_code=404, detail="Subject not found")
+
     students = db.query(User).filter(
         User.role == UserRole.student,
         User.department == subject.department,
@@ -105,7 +133,7 @@ def get_session_roster(
     records = db.query(AttendanceRecord).filter(
         AttendanceRecord.session_id == session_id
     ).all()
-    record_map = {r.student_id: r.status.value for r in records}
+    record_map = {r.student_id: _status_text(r.status) for r in records}
 
     return [
         {
@@ -117,25 +145,42 @@ def get_session_roster(
         for stu in students
     ]
 
-@router.post("/manual-mark")
+
+@router.post("/sessions/{session_id}/manual-mark")
 def manual_mark_attendance(
+    session_id: int,
     payload: ManualAttendanceRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([UserRole.faculty, UserRole.admin]))
 ):
+    session = db.query(AttendanceSession).filter(AttendanceSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    student = db.query(User).filter(
+        User.id == payload.student_id,
+        User.role == UserRole.student
+    ).first()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    try:
+        status = AttendanceStatus.normalize(payload.status)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
     record = db.query(AttendanceRecord).filter(
-        AttendanceRecord.session_id == payload.session_id,
+        AttendanceRecord.session_id == session_id,
         AttendanceRecord.student_id == payload.student_id
     ).first()
     if record:
-        record.status = AttendanceStatus(payload.status)
+        record.status = status
     else:
-        record = AttendanceRecord(
-            session_id=payload.session_id,
+        db.add(AttendanceRecord(
+            session_id=session_id,
             student_id=payload.student_id,
-            status=AttendanceStatus(payload.status),
+            status=status,
             device_ip="MANUAL_FACULTY"
-        )
-        db.add(record)
+        ))
     db.commit()
-    return {"message": f"Marked as {payload.status}"}
+    return {"message": f"Marked as {status}"}

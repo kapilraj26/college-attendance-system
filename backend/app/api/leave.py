@@ -1,12 +1,12 @@
 from datetime import date
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 from app.core.database import get_db
-from app.core.security import get_current_user, require_role
+from app.core.dependencies import get_current_user, require_role
 from app.models.user import User, UserRole
-from app.models.attendance import Subject, AttendanceSession, AttendanceRecord
+from app.models.subject import Subject
+from app.models.attendance import AttendanceSession, AttendanceRecord
 from app.models.leave import LeaveRequest
 
 router = APIRouter(prefix="/api/leave", tags=["Leave & OD"])
@@ -121,7 +121,7 @@ def decide_leave_request(
     if action == "Approved" and req.request_type == "OD":
         sessions = db.query(AttendanceSession).filter(
             AttendanceSession.subject_id == req.subject_id,
-            func.date(AttendanceSession.created_at) == req.leave_date
+            AttendanceSession.session_date == req.leave_date
         ).all()
 
         for session in sessions:

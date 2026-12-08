@@ -7,7 +7,8 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_role
 from app.models.user import User, UserRole
-from app.models.attendance import Subject, AttendanceSession, AttendanceRecord
+from app.models.subject import Subject
+from app.models.attendance import AttendanceSession, AttendanceRecord
 
 router = APIRouter(prefix="/api/student", tags=["Student"])
 

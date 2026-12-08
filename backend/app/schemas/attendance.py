@@ -18,6 +18,6 @@ class QRScanRequest(BaseModel):
     token: str
 
 class ManualAttendanceRequest(BaseModel):
-    session_id: int
+    session_id: Optional[int] = None  # taken from the URL path when omitted
     student_id: int
     status: str = "Present"  # Present, Absent, OD

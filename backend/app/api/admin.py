@@ -9,13 +9,12 @@ from app.core.database import get_db
 from app.core.dependencies import require_role
 from app.models.user import User, UserRole
 from app.models.subject import Subject
-from app.models.attendance import AttendanceSession, AttendanceRecord, AttendanceStatus
+from app.models.attendance import AttendanceSession, AttendanceRecord
 from app.schemas.attendance import SubjectCreate
 from datetime import date
 from typing import Optional
 from fastapi import Query
 from sqlalchemy import func
-from app.models.attendance import Subject, AttendanceSession, AttendanceRecord
 
 router = APIRouter(prefix="/api/admin", tags=["Admin"])
 
@@ -43,7 +42,7 @@ def build_shortage_data(department: str, semester: int, db: Session):
             Subject.department == department,
             Subject.semester == semester,
             AttendanceRecord.student_id == stu.id,
-            AttendanceRecord.status.in_([AttendanceStatus.Present, AttendanceStatus.OD])
+            AttendanceRecord.status.in_(["Present", "OD"])
         ).count()
 
         pct = round((attended / total_sessions) * 100, 2) if total_sessions > 0 else 100.0
