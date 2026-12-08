@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+*.egg-info/
+
+# Secrets / local config
+.env
+.env.*
+!.env.example
+
+# Node / build output
+node_modules/
+dist/
+frontend/dist/
+
+# Local runtime artifacts
+backend/uploads/
+*.log
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
