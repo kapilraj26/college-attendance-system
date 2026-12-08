@@ -3,8 +3,8 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.security import hash_password, verify_password, create_access_token
-from app.core.dependencies import get_current_user
-from app.models.user import User
+from app.core.dependencies import get_current_user, require_role
+from app.models.user import User, UserRole
 from app.schemas.user import UserCreate, UserLogin, TokenResponse, UserOut
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
@@ -16,7 +16,11 @@ class PasswordChangeRequest(BaseModel):
 
 
 @router.post("/register", response_model=UserOut)
-def register_user(user_data: UserCreate, db: Session = Depends(get_db)):
+def register_user(
+    user_data: UserCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([UserRole.admin]))
+):
     existing = db.query(User).filter(
         (User.register_or_staff_id == user_data.register_or_staff_id) |
         (User.email == user_data.email)
